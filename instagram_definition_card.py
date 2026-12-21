@@ -10,10 +10,15 @@ import argparse
 import json
 import math
 import os
+from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFont
 
 # ── Canvas ────────────────────────────────────────────────────────────────────
 W, H = 1080, 1080
+
+# ── Brand assets ─────────────────────────────────────────────────────────────
+LOGO_ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 NAVY        = (10,  22,  48)    # #0A1630 — deep navy background
@@ -95,14 +100,15 @@ def draw_block(draw, lines, font, color, y0, ls=1.4, left_align=False):
     return y
 
 
-def draw_bullet_block(draw, lines, font, color, y0, bullet_start_indices, normal_ls=1.4, extra_gap=18, left_align=False):
+def draw_bullet_block(draw, lines, font, color, y0, bullet_end_indices, normal_ls=1.4, extra_gap=25, left_align=False):
     """
     Draw bullet text block with extra spacing between bullet groups.
-    bullet_start_indices: list of line indices that are bullet starts (for extra gap after previous line)
+    bullet_end_indices: list of line indices that are the LAST line of each bullet group.
+    Extra gap is added AFTER those lines (to separate from the next bullet).
     """
     y = y0
     left_margin = 100 if left_align else (W - 0) // 2
-    bullet_starts = set(bullet_start_indices)
+    bullet_ends = set(bullet_end_indices)
     for i, line in enumerate(lines):
         bb = draw.textbbox((0, 0), line, font=font)
         lw, lh = bb[2] - bb[0], bb[3] - bb[1]
@@ -110,8 +116,8 @@ def draw_bullet_block(draw, lines, font, color, y0, bullet_start_indices, normal
             draw.text((left_margin, y), line, fill=color, font=font)
         else:
             draw.text(((W - lw) // 2, y), line, fill=color, font=font)
-        # Use extra gap after non-bullet continuation lines that precede bullet starts
-        if i + 1 in bullet_starts and i + 1 < len(lines):
+        # Add extra gap after the last line of each bullet (not after wrapped continuations)
+        if i in bullet_ends and i < len(lines) - 1:
             y += int(lh * normal_ls) + extra_gap
         else:
             y += int(lh * normal_ls)
@@ -247,36 +253,21 @@ def _draw_network_icon_hires(scale=4):
 def draw_aem_logo(img, draw, font_aem, font_algo):
     """
     Paste the AEM Algorithm logo at bottom centre.
-    Draws network icon + text (fallback — most reliable for matching template).
+
+    Uses the brand mark extracted from the official template
+    (``assets/aem-logo-*.png``) so the icon and wordmark match exactly.
+    ``font_aem`` / ``font_algo`` are kept for call-site compatibility.
     """
-    logo_y  = H - 115
+    path = LOGO_ASSETS / "aem-logo-light.png"
+    if not path.exists():
+        raise FileNotFoundError(f"logo asset missing: {path}")
 
-    # ── Drawn logo (supersampled for smoothness) ──────────────────────────────
-    aem_bb  = draw.textbbox((0, 0), "aem",       font=font_aem)
-    algo_bb = draw.textbbox((0, 0), "ALGORITHM", font=font_algo)
-    aem_w   = aem_bb[2] - aem_bb[0]
-    aem_h   = aem_bb[3] - aem_bb[1]
-    algo_w  = algo_bb[2] - algo_bb[0]
+    mark = Image.open(path).convert("RGBA")
+    if mark.width > W - 2 * 40:
+        scale = (W - 2 * 40) / mark.width
+        mark = mark.resize((round(mark.width * scale), round(mark.height * scale)), Image.LANCZOS)
 
-    icon_img = _draw_network_icon_hires(scale=4)
-    icon_w, icon_h = icon_img.size   # 60×60
-
-    text_gap = 12
-    total_w  = icon_w + text_gap + max(aem_w, algo_w)
-    left_x   = (W - total_w) // 2
-
-    # Paste icon (RGBA onto RGB)
-    iy = logo_y + (icon_h - aem_h) // 2
-    img.paste(icon_img, (left_x, iy), icon_img)
-
-    # Text
-    tx = left_x + icon_w + text_gap
-    ty = logo_y - aem_bb[1]
-    draw.text((tx, ty), "aem", fill=BLUE, font=font_aem)
-    draw.text(
-        (tx + (aem_w - algo_w) // 2, ty + aem_h + 2),
-        "ALGORITHM", fill=TEXT_MUTED, font=font_algo,
-    )
+    img.paste(mark, ((W - mark.width) // 2, H - 60 - mark.height), mark)
 
 
 # ── Main card generator ───────────────────────────────────────────────────────
@@ -449,17 +440,6 @@ def generate_card(term, explanation, output_path):
             # Not enough bullets after cleaning — fall back to paragraph
             is_bullet_format = False
 
-    # Track bullet start indices for extra spacing between bullet groups
-    # Build bullet tracking structure
-    bullet_tracking = []  # list of (start_idx, num_wrapped_lines)
-    if is_bullet_format:
-        temp_idx = 0
-        for line in bullets:
-            wl = wrap_text(line, load_font(REGULAR_FONTS, 28), max_w, draw)
-            num_lines = len(wl) if wl else 1
-            bullet_tracking.append((temp_idx, num_lines))
-            temp_idx += num_lines
-
     # Auto-fit: scale font size to make content fit available space
     # Try decreasing font sizes until everything fits
     available_h = content_bottom - content_top - th - 55  # space for term + separator
@@ -477,20 +457,19 @@ def generate_card(term, explanation, output_path):
         if is_bullet_format:
             # Build wrapped lines for bullets (no indent on wrapped continuation)
             wrapped_lines = []
-            bullet_start_indices = []
+            bullet_end_indices = []
             idx = 0
             for line in bullets:
-                bullet_start_indices.append(idx)
                 wl = wrap_text(line, f_b, max_w, draw)
+                num_wl = len(wl) if wl else 1
                 wrapped_lines.extend(wl)
-                idx += len(wl) if wl else 1
+                bullet_end_indices.append(idx + num_wl - 1)  # last line index of this bullet
+                idx += num_wl
             # Use consistent line spacing (1.5) for all lines - no empty strings needed
             expl_lines = wrapped_lines
             eh = block_height(expl_lines, f_b, draw, 1.5)
-            # Add extra gap for each bullet start (except first)
-            extra_gap = 18
-            eh += extra_gap * (len(bullet_start_indices) - 1)
-            best_bullet_indices = bullet_start_indices
+            # Extra gap is added in draw_bullet_block, not here
+            best_bullet_indices = bullet_end_indices
         else:
             expl_lines = wrap_text(explanation, f_bd, max_w, draw)
             eh = block_height(expl_lines, f_bd, draw, 1.4)
@@ -512,18 +491,18 @@ def generate_card(term, explanation, output_path):
         best_f_body = load_font(BOLD_FONTS, 14)
         if is_bullet_format:
             wrapped_lines = []
-            bullet_start_indices = []
+            bullet_end_indices = []
             idx = 0
             for line in bullets:
-                bullet_start_indices.append(idx)
                 wl = wrap_text(line, best_f_bullet, max_w, draw)
+                num_wl = len(wl) if wl else 1
                 wrapped_lines.extend(wl)
-                idx += len(wl) if wl else 1
+                bullet_end_indices.append(idx + num_wl - 1)
+                idx += num_wl
             best_expl_lines = wrapped_lines
             best_eh = block_height(best_expl_lines, best_f_bullet, draw, 1.5)
-            extra_gap = 18
-            best_eh += extra_gap * (len(bullet_start_indices) - 1)
-            best_bullet_indices = bullet_start_indices
+            # Extra gap is added in draw_bullet_block, not here
+            best_bullet_indices = bullet_end_indices
         else:
             best_expl_lines = wrap_text(explanation, best_f_body, max_w, draw)
             best_eh = block_height(best_expl_lines, best_f_body, draw, 1.4)
@@ -547,7 +526,7 @@ def generate_card(term, explanation, output_path):
         draw_bullet_block(draw, best_expl_lines,
                          best_f_bullet if is_bullet_format else best_f_body,
                          TEXT_WHITE, sep_y + 32,
-                         best_bullet_indices, normal_ls=1.4, extra_gap=18,
+                         best_bullet_indices, normal_ls=1.4, extra_gap=25,
                          left_align=True)
     else:
         draw_block(draw, best_expl_lines,

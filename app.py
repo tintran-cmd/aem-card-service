@@ -8,6 +8,7 @@ POST /tweet     ->  {success, tweet_url}
 GET  /health    ->  {status: ok}
 """
 
+import io
 import os
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import uvicorn
 import uuid
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel, Field
 from requests_oauthlib import OAuth1
 
@@ -34,6 +36,11 @@ except ImportError:
     raise RuntimeError(
         "instagram_definition_card.py must be in the same directory as app.py"
     )
+
+try:
+    from card_composer import CardGeometryError, compose_card
+except ImportError:
+    raise RuntimeError("card_composer.py must be in the same directory as app.py")
 
 CATBOX_URL = "https://catbox.moe/user/api.php"
 CATBOX_USERHASH = os.getenv("CATBOX_USERHASH", "")  # optional catbox account
@@ -74,6 +81,18 @@ class CardResponse(BaseModel):
     image_url: str
     term: str
 
+class VisualCardRequest(BaseModel):
+    image_url: str
+    headline: str
+    subtitle: str = ""
+    variant: str = "dark"
+
+class VisualCardResponse(BaseModel):
+    image_url: str
+    canvas: str
+    geometry_ok: bool
+    metrics: dict
+
 class TweetRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=280)
     image_url: Optional[str] = None
@@ -91,6 +110,66 @@ class TweetResponse(BaseModel):
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "aem-combined-service"}
+
+
+def upload_card_to_relay(output_path: str) -> str:
+    """Store the finished card in the Relay Worker's KV and return its public URL."""
+    relay = os.getenv("RELAY_URL", "https://aem-telegram-relay.tin-tran-84f.workers.dev").rstrip("/")
+    with open(output_path, "rb") as handle:
+        resp = requests.post(f"{relay}/images/upload", files={"file": handle}, timeout=30)
+    resp.raise_for_status()
+    url = resp.json().get("url")
+    if not url:
+        raise HTTPException(status_code=502, detail="Relay returned no image url")
+    return url
+
+
+@app.post("/card", response_model=VisualCardResponse)
+async def visual_card(req: VisualCardRequest):
+    """Compose the guideline card (1050x613) from a raw AI visual plus the copy.
+
+    Returns the hosted card URL and the measured geometry. A card that violates the
+    guideline is rejected with 422 instead of being handed to a publisher.
+    """
+    if not req.image_url or not req.headline:
+        raise HTTPException(status_code=400, detail="image_url and headline are required")
+
+    filename = f"card_{uuid.uuid4().hex[:10]}.png"
+    output_path = str(IMG_DIR / filename)
+
+    try:
+        try:
+            fetched = requests.get(req.image_url, timeout=30)
+            fetched.raise_for_status()
+        except requests.RequestException as exc:
+            raise HTTPException(status_code=400, detail=f"could not fetch image_url: {exc}") from exc
+
+        import io
+
+        visual = Image.open(io.BytesIO(fetched.content))
+        canvas, metrics = compose_card(visual, req.headline, req.subtitle, req.variant)
+
+        if metrics["geometry_problems"]:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "card violates the visual guideline", "problems": metrics["geometry_problems"]},
+            )
+
+        canvas.save(output_path, "PNG")
+        image_url = upload_card_to_relay(output_path)
+        return VisualCardResponse(
+            image_url=image_url,
+            canvas=metrics["canvas"],
+            geometry_ok=True,
+            metrics=metrics,
+        )
+    except CardGeometryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        try:
+            os.unlink(output_path)
+        except OSError:
+            pass
 
 
 # --- 1) CARD GENERATION PIPELINE ---
