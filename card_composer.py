@@ -203,9 +203,10 @@ def compose_card(
 ) -> tuple[Image.Image, dict]:
     """Compose one card and return it with its measured metrics.
 
-    dark  : copy column left, visual right, light logo.
-    light : visual left, copy column right, dark logo.
+    dark  : dark navy background #031A3A, copy + light logo on the LEFT, visual RIGHT.
+    light : light grey background #F1F8F8, visual LEFT, copy + dark logo on the RIGHT.
 
+    The logo is always aligned with the copy column (`copy_x`), never with the visual.
     Raises CardGeometryError when the result violates the guideline.
     """
     on_dark = variant != "light"
@@ -282,6 +283,7 @@ def compose_card(
         "logo_box": list(logo_box),
         "logo_below_subtitle": logo_box[1] - (sub_boxes[-1][3] if sub_boxes else 0),
         "copy_column": [copy_x, copy_right],
+        "logo_aligned_with_copy": logo_box[0] == copy_x,
         "visual_zone": list(visual_box),
         "text_contrast": round(contrast(head_color, background), 2),
         "geometry_problems": problems,
