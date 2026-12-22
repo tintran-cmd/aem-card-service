@@ -124,23 +124,20 @@ def upload_card_to_relay(output_path: str) -> str:
     return url
 
 
+VARIANT_STATE = Path(__file__).parent / "variant_state.txt"
+
+
 def pick_card_variant() -> str:
-    """Ask the Relay Worker for the next dark/light alternation."""
-    relay = os.getenv("RELAY_URL", "https://aem-telegram-relay.tin-tran-84f.workers.dev").rstrip("/")
-    secret = os.getenv("RELAY_SHARED_SECRET", "")
+    """Alternate dark/light card backgrounds between consecutive renders."""
     try:
-        resp = requests.post(
-            f"{relay}/card/variant",
-            headers={"X-Relay-Secret": secret},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        variant = resp.json().get("variant")
-        if variant in ("dark", "light"):
-            return variant
-    except Exception as exc:
-        print(f"card variant lookup failed, using dark: {exc}")
-    return "dark"
+        count = int(VARIANT_STATE.read_text().strip() or "0") + 1
+    except Exception:
+        count = 1
+    try:
+        VARIANT_STATE.write_text(str(count))
+    except Exception:
+        pass
+    return "dark" if count % 2 == 1 else "light"
 
 
 @app.post("/card", response_model=VisualCardResponse)
@@ -177,6 +174,7 @@ async def visual_card(req: VisualCardRequest):
 
         canvas.save(output_path, "PNG")
         image_url = upload_card_to_relay(output_path)
+        metrics["variant"] = variant
         return VisualCardResponse(
             image_url=image_url,
             canvas=metrics["canvas"],
