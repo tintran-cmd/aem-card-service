@@ -85,7 +85,7 @@ class VisualCardRequest(BaseModel):
     image_url: str
     headline: str
     subtitle: str = ""
-    variant: str = "dark"
+    variant: str = "auto"
 
 class VisualCardResponse(BaseModel):
     image_url: str
@@ -124,6 +124,25 @@ def upload_card_to_relay(output_path: str) -> str:
     return url
 
 
+def pick_card_variant() -> str:
+    """Ask the Relay Worker for the next dark/light alternation."""
+    relay = os.getenv("RELAY_URL", "https://aem-telegram-relay.tin-tran-84f.workers.dev").rstrip("/")
+    secret = os.getenv("RELAY_SHARED_SECRET", "")
+    try:
+        resp = requests.post(
+            f"{relay}/card/variant",
+            headers={"X-Relay-Secret": secret},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        variant = resp.json().get("variant")
+        if variant in ("dark", "light"):
+            return variant
+    except Exception as exc:
+        print(f"card variant lookup failed, using dark: {exc}")
+    return "dark"
+
+
 @app.post("/card", response_model=VisualCardResponse)
 async def visual_card(req: VisualCardRequest):
     """Compose the guideline card (1050x613) from a raw AI visual plus the copy.
@@ -147,7 +166,8 @@ async def visual_card(req: VisualCardRequest):
         import io
 
         visual = Image.open(io.BytesIO(fetched.content))
-        canvas, metrics = compose_card(visual, req.headline, req.subtitle, req.variant)
+        variant = pick_card_variant() if req.variant == "auto" else req.variant
+        canvas, metrics = compose_card(visual, req.headline, req.subtitle, variant)
 
         if metrics["geometry_problems"]:
             raise HTTPException(

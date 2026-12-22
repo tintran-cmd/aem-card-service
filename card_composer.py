@@ -125,6 +125,25 @@ def ink_box(draw: ImageDraw.ImageDraw, text: str, font, x: int, y: int) -> tuple
     return draw.textbbox((x, y), text, font=font)  # type: ignore[return-value]
 
 
+def fit_contain(image: Image.Image, size: tuple[int, int], background: str) -> Image.Image:
+    """Scale the whole AI visual to fit the visual zone without cropping.
+
+    Any leftover space is filled with the card's own background so the result
+    stays inside the guideline palette and no part of the diagram is cut off.
+    """
+    tw, th = size
+    scale = min(tw / image.width, th / image.height)
+    fitted = image.resize(
+        (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+        Image.LANCZOS,
+    )
+    canvas = Image.new("RGB", size, hex_rgb(background))
+    left = (tw - fitted.width) // 2
+    top = (th - fitted.height) // 2
+    canvas.paste(fitted, (left, top))
+    return canvas
+
+
 def cover_crop(image: Image.Image, size: tuple[int, int]) -> Image.Image:
     tw, th = size
     scale = max(tw / image.width, th / image.height)
@@ -200,7 +219,7 @@ def compose_card(
     visual_x = FINAL_W - MARGIN - VISUAL_W if on_dark else MARGIN
     visual_y = (FINAL_H - VISUAL_H) // 2
     canvas.paste(
-        cover_crop(visual.convert("RGB"), (VISUAL_W, VISUAL_H)),
+        fit_contain(visual.convert("RGB"), (VISUAL_W, VISUAL_H), background),
         (visual_x, visual_y),
         rounded_mask((VISUAL_W, VISUAL_H), VISUAL_RADIUS),
     )
