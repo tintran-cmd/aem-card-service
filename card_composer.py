@@ -226,26 +226,37 @@ def compose_card(
     )
 
     copy_x = MARGIN if on_dark else FINAL_W - MARGIN - COPY_COLUMN_W
-    f_head = load_font(True, HEADLINE_PX)
     f_sub = load_font(False, SUBTITLE_PX)
-
-    head_lines = fit_lines(draw, headline, f_head, COPY_COLUMN_W, 3)
     sub_lines = fit_lines(draw, subtitle, f_sub, COPY_COLUMN_W, 2)
+    sub_h = SUBTITLE_GAP + len(sub_lines) * SUBTITLE_LH + LOGO_GAP + LOGO_H
+    max_head_lines = max(1, (FINAL_H - MARGIN * 2 - sub_h) // HEADLINE_LH)
 
-    block_h = (
-        len(head_lines) * HEADLINE_LH
-        + SUBTITLE_GAP
-        + len(sub_lines) * SUBTITLE_LH
-        + LOGO_GAP
-        + LOGO_H
-    )
+    # Pick the largest headline font that fits the full text without ellipsis.
+    # The guideline's 72 px is the starting point; shrink only when needed so
+    # no headline word is ever truncated.
+    head_font = None
+    head_lines = []
+    head_lh = HEADLINE_LH
+    for px in range(HEADLINE_PX, 35, -2):
+        candidate = load_font(True, px)
+        lines = wrap(draw, headline, candidate, COPY_COLUMN_W)
+        if len(lines) <= max_head_lines:
+            head_font, head_lines = candidate, lines
+            head_lh = px + 3
+            break
+    if head_font is None:
+        head_font = load_font(True, 36)
+        head_lines = fit_lines(draw, headline, head_font, COPY_COLUMN_W, max_head_lines)
+        head_lh = 39
+
+    block_h = len(head_lines) * head_lh + sub_h
     y = max(MARGIN, (FINAL_H - block_h) // 2)
 
     head_boxes = []
     for line in head_lines:
-        draw.text((copy_x, y), line, font=f_head, fill=head_color)
-        head_boxes.append(ink_box(draw, line, f_head, copy_x, y))
-        y += HEADLINE_LH
+        draw.text((copy_x, y), line, font=head_font, fill=head_color)
+        head_boxes.append(ink_box(draw, line, head_font, copy_x, y))
+        y += head_lh
     y += SUBTITLE_GAP
 
     sub_boxes = []
