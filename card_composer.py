@@ -38,6 +38,11 @@ SUBTITLE_GAP = 23
 LOGO_W, LOGO_H = 125, 51
 LOGO_GAP = 34
 VISUAL_RADIUS = 16
+LABEL_PX = 20
+LABEL_PAD_X, LABEL_PAD_Y = 14, 10
+LABEL_GAP = 12
+LABEL_LH = 26
+LABEL_MAX_LINES = 2
 
 NAVY = "#0A4777"
 BLUE = "#41A1C8"
@@ -195,11 +200,63 @@ def contrast(fg: str, bg: str) -> float:
     return (l1 + 0.05) / (l2 + 0.05)
 
 
+def draw_labels(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    labels: list[str],
+    zone: tuple[int, int, int, int],
+    on_dark: bool,
+) -> tuple[list[str], list[tuple[int, int, int, int]]]:
+    """Draw short labels as callout chips inside the visual zone.
+
+    The AI illustration is never asked to render lettering: every label is drawn
+    here with a real font so the text stays crisp and correctly spelled. Labels
+    that cannot fit the zone are dropped instead of clipped.
+    """
+    x0, y0, x1, y1 = zone
+    max_w = (x1 - x0) - LABEL_PAD_X * 2
+    font = load_font(True, LABEL_PX)
+    fill = hex_rgb(DARK_NAVY if on_dark else WHITE)
+    border = hex_rgb(GREEN if on_dark else NAVY)
+    text_color = hex_rgb(WHITE if on_dark else NAVY)
+
+    drawn: list[str] = []
+    boxes: list[tuple[int, int, int, int]] = []
+    y = y0
+    for raw in labels:
+        label = " ".join(str(raw or "").split())
+        if not label:
+            continue
+        lines = wrap(draw, label, font, max_w)[:LABEL_MAX_LINES]
+        if not lines:
+            continue
+        chip_w = max(int(draw.textlength(line, font=font)) for line in lines) + LABEL_PAD_X * 2
+        chip_h = len(lines) * LABEL_LH + LABEL_PAD_Y * 2
+        if y + chip_h > y1 or chip_w > (x1 - x0):
+            break
+        draw.rounded_rectangle(
+            [(x0, y), (x0 + chip_w, y + chip_h)],
+            radius=10,
+            fill=fill,
+            outline=border,
+            width=2,
+        )
+        ty = y + LABEL_PAD_Y
+        for line in lines:
+            draw.text((x0 + LABEL_PAD_X, ty), line, font=font, fill=text_color)
+            ty += LABEL_LH
+        drawn.append(label)
+        boxes.append((x0, y, x0 + chip_w, y + chip_h))
+        y += chip_h + LABEL_GAP
+    return drawn, boxes
+
+
 def compose_card(
     visual: Image.Image,
     headline: str,
     subtitle: str,
     variant: str = "dark",
+    labels: list[str] | None = None,
 ) -> tuple[Image.Image, dict]:
     """Compose one card and return it with its measured metrics.
 
@@ -226,6 +283,17 @@ def compose_card(
     )
 
     copy_x = MARGIN if on_dark else FINAL_W - MARGIN - COPY_COLUMN_W
+    copy_right_edge = copy_x + COPY_COLUMN_W
+    # The visual zone and the copy column are on opposite sides; a geometry
+    # violation here would mean the illustration eats the text area.
+    if on_dark and visual_x < copy_right_edge:
+        raise CardGeometryError(
+            f"visual zone overlaps copy column: {visual_x} < {copy_right_edge}"
+        )
+    if not on_dark and visual_x + VISUAL_W > copy_x:
+        raise CardGeometryError(
+            f"visual zone overlaps copy column: {visual_x + VISUAL_W} > {copy_x}"
+        )
     f_sub = load_font(False, SUBTITLE_PX)
     sub_lines = fit_lines(draw, subtitle, f_sub, COPY_COLUMN_W, 2)
     sub_h = SUBTITLE_GAP + len(sub_lines) * SUBTITLE_LH + LOGO_GAP + LOGO_H
@@ -245,9 +313,11 @@ def compose_card(
             head_lh = px + 3
             break
     if head_font is None:
-        head_font = load_font(True, 36)
-        head_lines = fit_lines(draw, headline, head_font, COPY_COLUMN_W, max_head_lines)
-        head_lh = 39
+        # No font size from HEADLINE_PX down to 36 px fits the headline in the
+        # available lines. Never publish an ellipsized headline.
+        raise CardGeometryError(
+            f"headline does not fit without truncation: {headline!r}"
+        )
 
     block_h = len(head_lines) * head_lh + sub_h
     y = max(MARGIN, (FINAL_H - block_h) // 2)
@@ -280,9 +350,17 @@ def compose_card(
         if box[1] < 0 or box[3] > FINAL_H:
             problems.append(f"line {i} outside canvas: {box}")
     visual_box = (visual_x, visual_y, visual_x + VISUAL_W, visual_y + VISUAL_H)
+    label_names, label_boxes = draw_labels(
+        canvas, draw, list(labels or []), visual_box, on_dark
+    )
     for i, box in enumerate(boxes + [logo_box]):
         if box[0] < visual_box[2] and box[2] > visual_box[0] and box[1] < visual_box[3] and box[3] > visual_box[1]:
             problems.append(f"element {i} overlaps visual zone: {box} vs {visual_box}")
+    if label_boxes and not (len(label_names) == len(label_boxes)):
+        problems.append("label bookkeeping mismatch")
+    for i, lb in enumerate(label_boxes):
+        if lb[2] > visual_box[2] or lb[3] > visual_box[3] or lb[0] < visual_box[0]:
+            problems.append(f"label {i} outside visual zone: {lb} vs {visual_box}")
     if logo_box[1] < (sub_boxes[-1][3] if sub_boxes else 0):
         problems.append("logo overlaps subtitle")
 
@@ -296,6 +374,7 @@ def compose_card(
         "copy_column": [copy_x, copy_right],
         "logo_aligned_with_copy": logo_box[0] == copy_x,
         "visual_zone": list(visual_box),
+        "labels_drawn": label_names,
         "text_contrast": round(contrast(head_color, background), 2),
         "geometry_problems": problems,
     }

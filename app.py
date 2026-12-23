@@ -86,6 +86,7 @@ class VisualCardRequest(BaseModel):
     headline: str
     subtitle: str = ""
     variant: str = "auto"
+    labels: list[str] = []
 
 class VisualCardResponse(BaseModel):
     image_url: str
@@ -164,7 +165,7 @@ async def visual_card(req: VisualCardRequest):
 
         visual = Image.open(io.BytesIO(fetched.content))
         variant = pick_card_variant() if req.variant == "auto" else req.variant
-        canvas, metrics = compose_card(visual, req.headline, req.subtitle, variant)
+        canvas, metrics = compose_card(visual, req.headline, req.subtitle, variant, req.labels)
 
         if metrics["geometry_problems"]:
             raise HTTPException(

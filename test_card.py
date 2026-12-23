@@ -52,6 +52,56 @@ def test_local():
         return False
 
 
+def test_composer():
+    """Compose cards directly and assert the guideline invariants."""
+    print("=" * 60)
+    print("COMPOSER TEST: labels, variants, long headline")
+    print("=" * 60)
+
+    sys.path.insert(0, str(Path(__file__).parent))
+
+    from PIL import Image, ImageDraw
+    from card_composer import CardGeometryError, compose_card
+
+    visual = Image.new("RGB", (1280, 720), (241, 248, 248))
+    draw = ImageDraw.Draw(visual)
+    draw.ellipse([200, 200, 900, 620], fill=(10, 71, 119))
+
+    long_headline = (
+        "Anatomy of an on-chain transaction: the fields that actually matter for your books"
+    )
+    failures = []
+
+    for variant in ("dark", "light"):
+        card, metrics = compose_card(
+            visual, long_headline, "Which fields actually matter", variant,
+            ["SENDING WALLET", "TRANSACTION HASH"],
+        )
+        print(f"\n[{variant}] canvas={metrics['canvas']} lines={metrics['headline_lines']} "
+              f"labels={metrics['labels_drawn']}")
+        if metrics["canvas"] != "1050x613":
+            failures.append(f"{variant}: bad canvas {metrics['canvas']}")
+        if metrics["geometry_problems"]:
+            failures.append(f"{variant}: {metrics['geometry_problems']}")
+        if not metrics["logo_aligned_with_copy"]:
+            failures.append(f"{variant}: logo not aligned with copy")
+        if metrics["labels_drawn"] != ["SENDING WALLET", "TRANSACTION HASH"]:
+            failures.append(f"{variant}: labels not drawn {metrics['labels_drawn']}")
+
+    try:
+        compose_card(visual, "word " * 120, "sub", "dark", [])
+        failures.append("absurd headline did not raise")
+    except CardGeometryError:
+        print("\n[OK] absurd headline rejected instead of truncated")
+
+    if failures:
+        for failure in failures:
+            print(f"[X] {failure}")
+        return False
+    print("\n[OK] composer invariants hold")
+    return True
+
+
 def test_remote(api_url: str):
     """Test deployed API on Render"""
     print("=" * 60)
@@ -106,16 +156,20 @@ def test_remote(api_url: str):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Test AEM Card Generator")
     parser.add_argument("--local", action="store_true", help="Test locally (no API)")
+    parser.add_argument("--composer", action="store_true", help="Test card_composer invariants")
     parser.add_argument("--remote", metavar="URL", help="Test remote API (e.g., https://your-app.onrender.com)")
     args = parser.parse_args()
 
     if args.remote:
         success = test_remote(args.remote)
+    elif args.composer:
+        success = test_composer()
     elif args.local:
         success = test_local()
     else:
         print("Usage:")
         print("  python test_card.py --local                    # Test locally")
+        print("  python test_card.py --composer                 # Test card_composer invariants")
         print("  python test_card.py --remote <url>             # Test remote API")
         sys.exit(1)
 
